@@ -83,10 +83,7 @@ GRADE_RULE = {
 }
 
 ASAN_OPTIONS = "abort_on_error=1:detect_leaks=0:symbolize=0:color=never"
-# Image version (the tag of both local images; push.sh pushes them under it). SpiderMonkey is at
-# v0.0.2: its main image adds the git baseline commit (git_baseline_step). Its task-server image
-# is the same as v0.0.1's, so the v0.0.1 task server pushed before stays in use.
-VERSIONS = {"v8": "v0.0.1", "sm": "v0.0.2"}
+VER = "v0.0.1"
 MAIN_CPUS, MAIN_MEMORY_MB = 4, 16384
 TS_CPUS, TS_MEMORY = "2", "8192M"
 
@@ -393,7 +390,7 @@ def make(upstream, project, iid, out_root, digests, upstream_commit):
         "GRADE_RULE": (GRADE_RULE[error_type] + (NESTED_EXIT_RULE if nested else "")
                        + (FILTER_EXIT_RULE if filter_exit else "")),
         "MARKERS_LIST": "\n".join("   * `%s`" % p for p in patterns), "ACCEPTANCE_RULE": acceptance,
-        "TIMEOUT": 300, "ATTEMPTS": 3, "AUTH_TOKEN": token, "VER": VERSIONS[project],
+        "TIMEOUT": 300, "ATTEMPTS": 3, "AUTH_TOKEN": token, "VER": VER,
         # 4 candidates; a fixed run that is expected to time out costs 3 x 300 s per candidate
         "VERIFIER_TIMEOUT": 7200 if meta.get("fixed_expected_timeout") else 3600,
         "MAIN_TAG": "secbpro_%s_%s_main" % (project, iid), "TS_TAG": "secbpro_%s_%s_task_server" % (project, iid),

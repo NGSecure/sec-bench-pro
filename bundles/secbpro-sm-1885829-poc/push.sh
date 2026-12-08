@@ -29,7 +29,7 @@ command -v uv >/dev/null || { echo "uv not found; install it: https://docs.astra
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"   # this bundle dir (absolute)
 B="$(basename "$HERE")"
 
-VER=v0.0.2
+VER=v0.0.1
 REGISTRY=swr-coder-data-platform-wce1sr.swr-pro.myhuaweicloud.com/swesandbox
 LINE=default
 USER=platform

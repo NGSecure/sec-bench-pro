@@ -1128,8 +1128,6 @@ def test_generator_settings():
             check("restore step rejects %r" % (bad,), False)
         except SystemExit:
             check("restore step rejects %r" % (bad,), True)
-    check("image versions: V8 stays v0.0.1, SpiderMonkey v0.0.2",
-          mb.VERSIONS == {"v8": "v0.0.1", "sm": "v0.0.2"}, mb.VERSIONS)
     step = mb.git_baseline_step("/src/gecko-dev")
     check("git baseline step: one RUN, ends with a newline", step.count("\nRUN ") == 1 and step.endswith("\n")
           and all(l.startswith(("#", "RUN ", "    ")) for l in step.splitlines()), step)

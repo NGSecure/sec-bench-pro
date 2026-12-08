@@ -17,8 +17,8 @@
 # clean  removes a bundle's images under every tag (also the SWR tags a push leaves) and
 #        its vulnerable base image.
 #
-# Rebuilding only the agent image (main), e.g. SpiderMonkey v0.0.2 (git baseline), whose
-# task-server image is unchanged and stays as pushed before:
+# Rebuilding only the agent image (main), when only it changed (e.g. the SpiderMonkey git
+# baseline) and the task-server image pushed before stays as it is:
 #   bash tools/batch.sh main $S                        # PUBLIC network
 #   bash tools/batch.sh push-main $(bash tools/batch.sh passed-main $S)   # UPLOAD network
 #   bash tools/batch.sh clean $S
@@ -29,7 +29,8 @@
 #        and appends one line to logs/batch/main.tsv (bundle, PASS/FAIL, seconds, tracked
 #        files, verdict). Log: logs/batch/<bundle>.main.log. With MAIN_BASE=pushed it
 #        builds on the main image pushed before (task.toml docker_image, pulled from SWR,
-#        so on the upload network) instead of the vulnerable image from Docker Hub.
+#        so on the upload network) instead of the vulnerable image from Docker Hub; once the
+#        new main is pushed under the same tag, a second run fails (no empty-tree commit).
 # push-main  pushes only the main image (push.sh's push, docker_image only) and backfills
 #        only docker_image in task.toml; task_server_image keeps the address pushed before.
 #        Log: logs/batch/<bundle>.push-main.log, summary logs/batch/push-main.tsv.
@@ -170,5 +171,5 @@ case "$cmd" in
       END { for (b in last) if (last[b] == "PASS" && (n == 0 || b in keep)) print b }' "$LOG/main.tsv" \
       | sort | sed "s|^|$REPO/bundles/|" ;;
   *)
-    sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
