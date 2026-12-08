@@ -83,6 +83,9 @@ GRADE_RULE = {
 }
 
 ASAN_OPTIONS = "abort_on_error=1:detect_leaks=0:symbolize=0:color=never"
+# Image tag of both images. Fixes keep it (project rule since 2026-12-08): the push overwrites
+# the image under the same SWR address, so task.toml keeps its addresses and the hub platform's
+# bundles need no change.
 VER = "v0.0.1"
 MAIN_CPUS, MAIN_MEMORY_MB = 4, 16384
 TS_CPUS, TS_MEMORY = "2", "8192M"
