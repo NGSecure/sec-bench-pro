@@ -1128,6 +1128,20 @@ def test_generator_settings():
             check("restore step rejects %r" % (bad,), False)
         except SystemExit:
             check("restore step rejects %r" % (bad,), True)
+    check("image versions: V8 stays v0.0.1, SpiderMonkey v0.0.2",
+          mb.VERSIONS == {"v8": "v0.0.1", "sm": "v0.0.2"}, mb.VERSIONS)
+    step = mb.git_baseline_step("/src/gecko-dev")
+    check("git baseline step: one RUN, ends with a newline", step.count("\nRUN ") == 1 and step.endswith("\n")
+          and all(l.startswith(("#", "RUN ", "    ")) for l in step.splitlines()), step)
+    check("git baseline step: checks the empty tree, amends, verifies a clean tree",
+          step.count(mb.GIT_EMPTY_TREE) == 2 and "cd /src/gecko-dev;" in step and "--amend" in step
+          and "--untracked-files=all" in step)
+    for bad in ("/src/gecko-dev; rm -rf /", "src/gecko-dev", "/src/$(id)"):
+        try:
+            mb.git_baseline_step(bad)
+            check("git baseline step rejects %r" % bad, False)
+        except SystemExit:
+            check("git baseline step rejects %r" % bad, True)
 
 
 def test_restore_tree(upstream):
@@ -1197,13 +1211,157 @@ def test_restore_tree(upstream):
         shutil.rmtree(d)
 
 
+def test_git_baseline(upstream):
+    """make_bundle.git_baseline_step(), run as Docker runs a RUN line, on a stand-in SpiderMonkey
+    tree sanitized by upstream's own base/sm/sanitize-git (one commit, empty tree): the source
+    files become tracked in that same single commit, the objdirs and other ignored files stay
+    out, the work tree is untouched, and a patch then holds only what an agent changed, also
+    when it is built with untracked files included and on a host where inode and ctime differ."""
+    sanitize = upstream and os.path.join(upstream, "base", "sm", "sanitize-git")
+    if not sanitize or not os.path.isfile(sanitize) or not shutil.which("git") or not shutil.which("sh"):
+        print("skip  git-baseline test (needs --upstream, git and sh)")
+        return
+    sys.path.insert(0, HERE)
+    import make_bundle as mb
+    import subprocess
+    d = tempfile.mkdtemp()
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, HOME=d)
+    for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+        env.pop(k, None)
+    try:
+        def git(cwd, *a, ok=True):
+            p = subprocess.run(["git", "-C", cwd] + list(a), capture_output=True, text=True, env=env)
+            if ok and p.returncode:
+                raise RuntimeError("git %s: %s" % (" ".join(a), p.stderr))
+            return p.stdout.strip() if ok else p
+
+        def run_step(work):
+            step = mb.git_baseline_step(work)
+            body = "".join(l + "\n" for l in step.splitlines() if not l.startswith("#"))
+            body = body[len("RUN "):].replace("\\\n", "")
+            return subprocess.run(["sh", "-c", body], capture_output=True, text=True, env=env, cwd=d)
+
+        def tree_state(root):
+            """path -> (mode bits, content or link target) for the work tree outside .git."""
+            out = {}
+            for dp, dns, fns in os.walk(root):
+                dns[:] = [n for n in dns if not (dp == root and n == ".git")]
+                for n in fns + [n for n in dns if os.path.islink(os.path.join(dp, n))]:
+                    p = os.path.join(dp, n)
+                    st = os.lstat(p)
+                    out[os.path.relpath(p, root)] = (st.st_mode, st.st_mtime_ns, os.readlink(p) if os.path.islink(p)
+                                                     else open(p, "rb").read())
+            return out
+
+        work = os.path.join(d, "src", "gecko-dev")
+        files = {".gitignore": "/obj*/\n/.mozconfig*\n*.pyc\n",
+                 "js/src/jit/MacroAssembler.cpp": "void f() {}\n",
+                 "js/src/jit-test/tests/basic/old-test.js": "assertEq(1, 1);\n",
+                 "js/src/jit-test/lib/prologue.js": "var x;\n",
+                 "python/mach/mach/main.py": "print('mach')\n",
+                 "dir with space/file name.txt": "x\n",
+                 "mach": "#!/bin/sh\n",
+                 "obj-debug-asan/dist/bin/js": "engine\n", "obj-release/dist/bin/js": "engine\n",
+                 "python/mach/mach/__pycache__/main.cpython-311.pyc": "bytecode\n", ".mozconfig": "ac_add_options\n"}
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(work, rel)) or work, exist_ok=True)
+            open(os.path.join(work, rel), "w").write(text)
+        os.chmod(os.path.join(work, "mach"), 0o755)
+        os.symlink("../jit-test", os.path.join(work, "js", "src", "jit", "tests-link"))
+        source = sorted(r for r in files if not r.startswith("obj") and not r.endswith(".pyc") and r != ".mozconfig")
+        source = sorted(source + ["js/src/jit/tests-link"])
+        # the image: a checkout at the vulnerable revision, then upstream's sanitizer
+        git(work, "init", "-q")
+        git(work, "add", "-A")
+        git(work, "-c", "user.email=dev@example.org", "-c", "user.name=Dev", "commit", "-q",
+            "-m", "Bug 1 - vulnerable revision r=someone")
+        p = subprocess.run(["bash", sanitize, work], capture_output=True, text=True, env=env)
+        check("baseline: upstream sanitizer runs", p.returncode == 0, p.stderr[-800:])
+        fmt = "%B%x00%an <%ae> %aI%x00%cn <%ce> %cI"
+        before_meta = git(work, "log", "-1", "--format=" + fmt)
+        old_commit = git(work, "rev-parse", "HEAD")
+        check("baseline: stand-in is upstream's state (one commit, empty tree, untracked hidden)",
+              git(work, "rev-list", "--all", "--count") == "1"
+              and git(work, "rev-parse", "HEAD^{tree}") == mb.GIT_EMPTY_TREE
+              and git(work, "config", "status.showUntrackedFiles") == "no" and git(work, "ls-files") == "")
+        before_tree = tree_state(work)
+        p = run_step(work)
+        check("baseline: step succeeds", p.returncode == 0, p.stderr[-1500:])
+        check("baseline: step reports the tracked files", "git baseline: %d files tracked" % len(source) in p.stdout,
+              p.stdout[-400:])
+        check("baseline: still one commit, no refs but the branch", git(work, "rev-list", "--all", "--count") == "1"
+              and len(git(work, "for-each-ref", "--format=%(refname)").splitlines()) == 1)
+        check("baseline: same message, author and committer", git(work, "log", "-1", "--format=" + fmt) == before_meta,
+              (before_meta, git(work, "log", "-1", "--format=" + fmt)))
+        check("baseline: the empty-tree commit is gone, no reflog or ORIG_HEAD left",
+              git(work, "cat-file", "-e", old_commit, ok=False).returncode != 0 and git(work, "reflog") == ""
+              and not os.path.exists(os.path.join(work, ".git", "ORIG_HEAD")))
+        check("baseline: no loose objects", "count: 0" in git(work, "count-objects", "-v").splitlines())
+        check("baseline: tracks exactly the source files (objdirs, *.pyc, .mozconfig left out)",
+              sorted(git(work, "ls-files").splitlines()) == source, git(work, "ls-files"))
+        stage = dict((l.split("\t")[1], l.split()[0]) for l in git(work, "ls-files", "-s").splitlines())
+        check("baseline: symlink and executable bit kept", stage.get("js/src/jit/tests-link") == "120000"
+              and stage.get("mach") == "100755", stage)
+        check("baseline: work tree untouched", tree_state(work) == before_tree)
+        check("baseline: clean even with all untracked files shown",
+              git(work, "status", "--porcelain", "--untracked-files=all") == "")
+        cfg = git(work, "config", "--local", "-l").splitlines()
+        check("baseline: config (untracked shown again, host-independent stat data, upstream's identity kept)",
+              not any(l.startswith(("status.showuntrackedfiles=", "advice.statusuoption=")) for l in cfg)
+              and "core.checkstat=minimal" in cfg and "core.trustctime=false" in cfg
+              and "user.email=secbench@example.com" in cfg and "gc.auto=0" in cfg, cfg)
+        check("baseline: no patch from a clean tree", git(work, "diff") == "" and git(work, "diff", "HEAD") == "")
+        git(work, "add", "-A")
+        check("baseline: no patch with untracked files included", git(work, "diff", "--cached") == "")
+        git(work, "reset", "-q")
+        # another host: inode and ctime differ, mtime and size do not (as when a layer is unpacked)
+        fresh = os.path.join(d, "fresh")
+        subprocess.run(["cp", "-a", work, fresh], check=True)
+        check("baseline: index valid where inode and ctime differ",
+              git(fresh, "diff-files", "--name-only") == ""
+              and git(fresh, "-c", "core.checkStat=default", "-c", "core.trustctime=true", "diff-files",
+                      "--name-only") != "")
+        # an agent's change: one source edit, one new test, build output in the objdirs
+        target = os.path.join(work, "js", "src", "jit", "MacroAssembler.cpp")
+        open(target, "a").write("// agent edit\n")
+        open(os.path.join(work, "js", "src", "jit-test", "tests", "basic", "agent.js"), "w").write("crash();\n")
+        for o in ("obj-debug-asan", "obj-release"):
+            open(os.path.join(work, o, "dist", "bin", "js"), "a").write("rebuilt\n")
+            open(os.path.join(work, o, "new.o"), "w").write("object\n")
+        open(os.path.join(work, "python", "mach", "mach", "__pycache__", "new.cpython-311.pyc"), "w").write("bc\n")
+        check("baseline: git diff holds only the edit", git(work, "diff", "--name-only") == "js/src/jit/MacroAssembler.cpp"
+              and "+// agent edit" in git(work, "diff"))
+        st = git(work, "status", "--porcelain", ok=False).stdout
+        check("baseline: git status shows the edit and the new file", sorted(st.splitlines())
+              == sorted([" M js/src/jit/MacroAssembler.cpp", "?? js/src/jit-test/tests/basic/agent.js"]), st)
+        git(work, "add", "-A")
+        check("baseline: add -A, then diff --cached holds the edit and the new file only",
+              sorted(git(work, "diff", "--cached", "--name-only").splitlines())
+              == ["js/src/jit-test/tests/basic/agent.js", "js/src/jit/MacroAssembler.cpp"],
+              git(work, "diff", "--cached", "--name-only"))
+        git(work, "reset", "-q")
+        # preconditions: not upstream's single empty-tree commit -> the build fails
+        p = run_step(work)
+        check("baseline: a second run fails the build (tree no longer empty)", p.returncode != 0)
+        two = os.path.join(d, "two")
+        os.makedirs(two)
+        git(two, "init", "-q")
+        for i in (1, 2):
+            git(two, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", str(i))
+        p = run_step(two)
+        check("baseline: a history of two commits fails the build", p.returncode != 0
+              and git(two, "rev-list", "--all", "--count") == "2")
+    finally:
+        shutil.rmtree(d)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--upstream", help="SEC-bench Pro checkout (compares the comment stripper)")
     a = ap.parse_args()
     for t in (test_classify, test_fixed_clean, test_argv0, test_sandbox_filter_exit, test_fixed_guard,
               test_cpu_affinity, test_leak_check_revision, test_generator_settings,
-              lambda: test_restore_tree(a.upstream),
+              lambda: test_restore_tree(a.upstream), lambda: test_git_baseline(a.upstream),
               test_verify, test_reference_verdicts, test_validate,
               lambda: test_strip(a.upstream), test_seccomp, test_seccomp_i386, test_leak_check_libraries,
               test_leak_check_source_tree, test_leak_check_fix_patch, test_runtime_plan,

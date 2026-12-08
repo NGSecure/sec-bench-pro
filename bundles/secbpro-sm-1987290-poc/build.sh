@@ -19,7 +19,7 @@ B="$(basename "$HERE")"
 
 VUL_IMAGE="${VUL_IMAGE:-hwiwonlee/sm.x86_64:1987290@sha256:57ae84289c6106788521b0626a8a6720bba94c8c661fac4e8355fbe97254cf9a}"
 FIX_IMAGE="${FIX_IMAGE:-hwiwonlee/sm.x86_64.fixed:1987290@sha256:e2575e61eec1f7ddfce001ce8e9f81e0b9410f037123b4f9c54fde592de0a892}"
-VER=v0.0.1
+VER=v0.0.2
 MAIN_TAG="secbpro_sm_1987290_main:${VER}"
 TS_TAG="secbpro_sm_1987290_task_server:${VER}"
 TS_CPUS="${TS_CPUS:-2}"

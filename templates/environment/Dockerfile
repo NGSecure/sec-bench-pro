@@ -21,3 +21,4 @@ RUN set -eux; \
 @@RESTORE_TREE@@COPY environment/submit.sh /workspace/submit.sh
 RUN chmod 755 /workspace/submit.sh
 WORKDIR @@WORK_DIR@@
+@@GIT_BASELINE@@
