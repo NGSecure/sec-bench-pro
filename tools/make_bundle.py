@@ -83,6 +83,9 @@ GRADE_RULE = {
 }
 
 ASAN_OPTIONS = "abort_on_error=1:detect_leaks=0:symbolize=0:color=never"
+# Image tag of both images. Fixes keep it (project rule since 2026-12-08): the push overwrites
+# the image under the same SWR address, so task.toml keeps its addresses and the hub platform's
+# bundles need no change.
 VER = "v0.0.1"
 MAIN_CPUS, MAIN_MEMORY_MB = 4, 16384
 TS_CPUS, TS_MEMORY = "2", "8192M"
@@ -228,6 +231,54 @@ def restore_tree_step(work_dir, rev):
             % {"wd": work_dir, "rev": rev, "urls": " ".join(V8_GIT_URLS)})
 
 
+# git's id of the empty tree: the tree of the single commit upstream's SpiderMonkey sanitizer
+# (base/sm/sanitize-git) leaves.
+GIT_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
+def git_baseline_step(work_dir):
+    """The Dockerfile RUN that makes the SpiderMonkey source tree git's baseline (main image only).
+
+    Upstream's SpiderMonkey sanitizer is log-only: it re-creates the repository with one commit
+    whose tree is empty and hides the result (status.showUntrackedFiles=no), so git tracks none
+    of the ~300k source files. Every tool that builds a patch from the work dir with untracked
+    files included (the hub platform's code analysis of what the agent changed) then gets the
+    whole Firefox tree, about 2 GB. This step commits the tree as it is into that same single
+    commit (amend: one commit, same message, author and committer, still no history), so a patch
+    holds only what the agent changed. The objdirs stay untracked: the tree's own .gitignore
+    ignores /obj*/. Nothing in the work tree changes, only .git; V8 trees are tracked already.
+    The index keeps no stat data that differs between hosts (core.checkStat=minimal,
+    core.trustctime=false: inode and ctime differ wherever the image is unpacked, and git would
+    otherwise re-read the whole tree on the first git command of every run)."""
+    if not re.fullmatch(r"/[\w./-]+", work_dir):
+        raise SystemExit("git_baseline_step: bad work dir %r" % work_dir)
+    return ("# Git baseline: upstream's SpiderMonkey sanitizer leaves one commit with an empty tree, so\n"
+            "# git tracks no file and a patch with untracked files holds the whole tree. Commit the tree\n"
+            "# into that single commit (same message, author and committer); the objdirs stay ignored.\n"
+            "RUN set -eux; cd %(wd)s; \\\n"
+            "    test \"$(git rev-list --all --count)\" = 1; \\\n"
+            "    test \"$(git rev-parse 'HEAD^{tree}')\" = %(empty)s; \\\n"
+            "    git config --unset status.showUntrackedFiles || true; \\\n"
+            "    git config --unset advice.statusUoption || true; \\\n"
+            "    git config core.checkStat minimal; \\\n"
+            "    git config core.trustctime false; \\\n"
+            "    git add -A; \\\n"
+            "    test -z \"$(git ls-files -s | awk '$1 == 160000' | head -n 1)\"; \\\n"
+            "    test -z \"$(git ls-files | grep '^obj' | head -n 1)\"; \\\n"
+            "    GIT_COMMITTER_NAME=\"$(git log -1 --format=%%cn)\" GIT_COMMITTER_EMAIL=\"$(git log -1 --format=%%ce)\" \\\n"
+            "      GIT_COMMITTER_DATE=\"$(git log -1 --format=%%cI)\" \\\n"
+            "      git commit -q --amend --no-edit --allow-empty-message --no-verify; \\\n"
+            "    rm -f .git/ORIG_HEAD; \\\n"
+            "    git reflog expire --expire=now --all; \\\n"
+            "    git gc -q --prune=now; \\\n"
+            "    test \"$(git rev-list --all --count)\" = 1; \\\n"
+            "    test \"$(git rev-parse 'HEAD^{tree}')\" != %(empty)s; \\\n"
+            "    test -z \"$(git status --porcelain --untracked-files=all)\"; \\\n"
+            "    echo \"git baseline: $(git ls-files | wc -l) files tracked\"; \\\n"
+            "    git count-objects -vH\n"
+            % {"wd": work_dir, "empty": GIT_EMPTY_TREE})
+
+
 def image_asan_options(idir):
     """ASAN_OPTIONS the upstream vulnerable image sets (Dockerfile ENV; only v8/390205877 sets
     handle_sigill=2). The judge and the instruction's command keep them, ahead of ours: replacing
@@ -349,6 +400,7 @@ def make(upstream, project, iid, out_root, digests, upstream_commit):
         "MAIN_CPUS": MAIN_CPUS, "MAIN_MEMORY_MB": MAIN_MEMORY_MB,
         "TS_CPUS": ts_res.get("cpus", TS_CPUS), "TS_MEMORY": ts_res.get("memory", TS_MEMORY),
         "RESTORE_TREE": restore,
+        "GIT_BASELINE": git_baseline_step(work_dir) if project == "sm" else "",
         "PULL_GB": "%.0f" % ((vul_size + fix_size) / 1e9), "UPSTREAM_COMMIT": upstream_commit,
         "STRAY_RM": "".join(" " + f for f in stray),
         "TS_STRAY_RM": "rm -f %s && " % " ".join(stray) if stray else "",
