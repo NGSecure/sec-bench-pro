@@ -190,7 +190,8 @@ cat logs/batch/push.tsv                                                         
 104 道 SpiderMonkey 题只有 main 镜像变了(§5),task-server 镜像不动。在推送机上(题包里的 task.toml 已由当初的 push.sh 回填):
 
 ```bash
-git pull    # 取到 v0.0.2 的题包:SpiderMonkey 题的 build.sh / push.sh 为 VER=v0.0.2,main Dockerfile 多一层
+git fetch origin claude/project-thread-jlncfj && git merge --no-edit FETCH_HEAD    # PR 4 的分支(含 PR 1 全部内容);本地回填过的 task.toml 不受影响
+# 取到之后,SpiderMonkey 题的 build.sh / push.sh 为 VER=v0.0.2,main Dockerfile 多一层
 S=$(ls -d bundles/secbpro-sm-*-poc | sed -n 1,15p)    # 按磁盘分批,之后 16,30p……91,104p
 
 # 1) 公网:拉取漏洞版镜像,构建 main,泄漏检查 + patch 检查,每题一行追加到 logs/batch/main.tsv
@@ -201,9 +202,10 @@ bash tools/batch.sh push-main $(bash tools/batch.sh passed-main $S)
 
 # 3) 清理
 bash tools/batch.sh clean $S
-docker builder prune -f
+docker image prune -f; docker builder prune -f
 ```
 
+- `clean` 会删掉该题镜像的所有标签,包括推送后留在本机的 SWR 地址标签(cwm 推送时 `docker tag` 成 `.../pool-00001:secbpro_sm_<id>_main-<版本>` 后不删,之前的 `clean` 漏了它们,镜像层会一直占着磁盘)。
 - 也可以全程在上传网络上做:`MAIN_BASE=pushed bash tools/batch.sh main $S` 以 task.toml 里已推送的 v0.0.1 main 镜像为底(从 SWR 拉,不访问 Docker Hub),Dockerfile 的前几步可重复执行,结果的文件系统相同。推送时 SWR 已有的层(漏洞版底层)会跳过,每题实际上传约 0.6–1.1 GB。
 - 每题磁盘约 20–27 GB(漏洞版镜像 + 0.6–1.1 GB 新层,构建中另需约 2 GB 临时空间);4 核机器上构建 3.5–5.5 分钟,泄漏检查 1–2 分钟,下载时间另计(云端从 Docker Hub 拉一题约 7 分钟)。
 - 全部完成后提交回填结果(`git add bundles/secbpro-sm-*/task.toml bundles/secbpro-sm-*/image_refs.json`),发回 `logs/batch/main.tsv` 与 `logs/batch/push-main.tsv`,并把这 104 题的题包重新上传到 hub 平台(docker_image 改为 v0.0.2 的地址)。

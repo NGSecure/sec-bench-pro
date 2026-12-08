@@ -14,7 +14,8 @@
 #        the agent image leaks); its log is logs/batch/<bundle>.build.log. The fixed
 #        image is removed after each build: only the task-server build needs it.
 # push   runs each bundle's push.sh (pushes the two images, backfills task.toml).
-# clean  removes a bundle's two images and its vulnerable base image.
+# clean  removes a bundle's images under every tag (also the SWR tags a push leaves) and
+#        its vulnerable base image.
 #
 # Rebuilding only the agent image (main), e.g. SpiderMonkey v0.0.2 (git baseline), whose
 # task-server image is unchanged and stays as pushed before:
@@ -69,7 +70,7 @@ main_build() {   # main_build <bundle dir> -> builds and checks the main image; 
     # Build on the main image pushed before (task.toml docker_image, backfilled by push.sh on
     # this machine): the same file system as the vulnerable image after the main Dockerfile's
     # first steps, which are idempotent and run again; pulled from SWR instead of Docker Hub.
-    vul=$(sed -n 's/^docker_image *= *"\(.*\)"$/\1/p' "$b/task.toml")
+    vul=$(sed -n 's/^[[:space:]]*docker_image[[:space:]]*=[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$b/task.toml")
     [ -n "$vul" ] || { echo "ERROR: MAIN_BASE=pushed, but $b/task.toml has no docker_image (not pushed from here?)" >&2; return 1; }
     echo "==> base: the main image pushed before, $vul" >&2
     docker image inspect "$vul" >/dev/null 2>&1 || docker pull "$vul" >&2 || return 1
@@ -134,13 +135,21 @@ case "$cmd" in
         st=PUSHED
       fi
       rm -f "$py"
-      printf '%s\t%s\t%s\n' "$name" "$st" "$(sed -n 's/^docker_image *= *//p' "$b/task.toml" | tr -d '"')" \
+      printf '%s\t%s\t%s\n' "$name" "$st" "$(sed -n 's/^[[:space:]]*docker_image[[:space:]]*=[[:space:]]*//p' "$b/task.toml" | tr -d '"')" \
         | tee -a "$LOG/push-main.tsv"
     done ;;
   clean)
     for b in "$@"; do
       b="${b%/}"; vul=$(ref "$b" VUL_IMAGE)
-      docker rmi "$(ref "$b" MAIN_TAG)" "$(ref "$b" TS_TAG)" "$vul" "mirror.gcr.io/${vul#docker.io/}" \
+      # Every tag of the bundle's images: the local ones (secbpro_<p>_<id>_main:<ver>), and the
+      # ones the push leaves behind (cwm tags the image as <registry>/public/<line>/<user>/
+      # pool-NNNNN:secbpro_<p>_<id>_main-<ver> and does not untag it), including a v0.0.1 main
+      # pulled from SWR by MAIN_BASE=pushed. Without them the layers would stay on disk.
+      pfx=$(basename "$b" | sed -E 's/^secbpro-([a-z0-9]+)-([0-9]+)-poc$/secbpro_\1_\2_/')
+      refs=$(docker images --format '{{.Repository}}:{{.Tag}}' \
+        | grep -E "(^|/)${pfx}(main|task_server):|:${pfx}(main|task_server)-" || true)
+      # shellcheck disable=SC2086
+      docker rmi $refs "$(ref "$b" MAIN_TAG)" "$(ref "$b" TS_TAG)" "$vul" "mirror.gcr.io/${vul#docker.io/}" \
         >/dev/null 2>&1 || true
       echo "cleaned $(basename "$b")"
     done ;;
@@ -161,5 +170,5 @@ case "$cmd" in
       END { for (b in last) if (last[b] == "PASS" && (n == 0 || b in keep)) print b }' "$LOG/main.tsv" \
       | sort | sed "s|^|$REPO/bundles/|" ;;
   *)
-    sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
